@@ -1,0 +1,74 @@
+[
+  {
+    "id": "arepa-cochinita",
+    "name": "Arepa de Cochinita Pibil",
+    "description": "Arepa rellena de cochinita pibil con cebolla morada encurtida",
+    "price": 85,
+    "category": "Arepas",
+    "modifications": ["sin cebolla", "extra queso", "extra cochinita"],
+    "available": true
+  },
+  {
+    "id": "arepa-frijol",
+    "name": "Arepa de Frijol con Queso",
+    "description": "Arepa rellena de frijoles refritos y queso oaxaca",
+    "price": 65,
+    "category": "Arepas",
+    "modifications": ["extra queso", "con jalapeño"],
+    "available": true
+  },
+  {
+    "id": "arepa-pollo",
+    "name": "Arepa de Pollo con Aguacate",
+    "description": "Arepa rellena de pollo deshebrado, aguacate y crema",
+    "price": 80,
+    "category": "Arepas",
+    "modifications": ["sin aguacate", "sin crema", "extra aguacate"],
+    "available": true
+  },
+  {
+    "id": "papelon-limon",
+    "name": "Papelón con Limón",
+    "description": "Bebida tradicional venezolana de papelón (piloncillo) con limón",
+    "price": 35,
+    "category": "Bebidas",
+    "modifications": ["sin hielo", "extra limón"],
+    "available": true
+  },
+  {
+    "id": "limonada",
+    "name": "Limonada Natural",
+    "description": "Limonada fresca con hielo",
+    "price": 30,
+    "category": "Bebidas",
+    "modifications": ["sin hielo", "con chía"],
+    "available": true
+  },
+  {
+    "id": "agua-horchata",
+    "name": "Agua de Horchata",
+    "description": "Agua fresca de horchata casera",
+    "price": 30,
+    "category": "Bebidas",
+    "modifications": ["sin hielo"],
+    "available": true
+  },
+  {
+    "id": "tequeños",
+    "name": "Tequeños (5 pzas)",
+    "description": "Palitos de queso envueltos en masa crujiente con salsa de ajo",
+    "price": 60,
+    "category": "Extras",
+    "modifications": ["sin salsa", "doble salsa"],
+    "available": true
+  },
+  {
+    "id": "platano-maduro",
+    "name": "Plátano Maduro Frito",
+    "description": "Plátano macho maduro frito con crema y queso rallado",
+    "price": 45,
+    "category": "Extras",
+    "modifications": ["sin crema", "sin queso"],
+    "available": true
+  }
+]
