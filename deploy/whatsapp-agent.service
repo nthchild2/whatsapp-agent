@@ -1,0 +1,23 @@
+[Unit]
+Description=Agente de WhatsApp personal
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=agent
+Group=agent
+WorkingDirectory=/opt/whatsapp-agent
+Environment=NODE_ENV=production
+ExecStart=/usr/bin/node dist/index.js
+Restart=always
+RestartSec=5
+# Endurecimiento básico
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/whatsapp-agent
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target
