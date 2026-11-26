@@ -7,9 +7,11 @@
 node_modules/
 dist/
 
-# Local database (holds customer phone numbers and orders)
-data/*.db
-data/*.db-*
+# Local data: SQLite DB and WhatsApp session (phone numbers, messages, auth keys)
+data/
+
+# Executor scratch
+.superpowers/
 
 # OS and editor files
 .DS_Store
