@@ -17,6 +17,7 @@ import { pino } from "pino";
 import qrcode from "qrcode-terminal";
 import { jidToPhone } from "../phone.js";
 import type { Channel, ChannelStatus, Incoming } from "./types.js";
+import { createDispatcher } from "./dispatcher.js";
 
 const MEDIA_KEYS = [
   "imageMessage",
@@ -61,12 +62,28 @@ export function parseIncoming(msg: WAMessage): Incoming | null {
   return null;
 }
 
+/** Messages queued while the bot was offline arrive as "append"; answer those if recent. */
+export const MAX_OFFLINE_AGE_S = 12 * 3600;
+
+function toSeconds(ts: WAMessage["messageTimestamp"]): number {
+  if (typeof ts === "number") return ts;
+  if (ts && typeof (ts as { toNumber?: () => number }).toNumber === "function") return (ts as { toNumber(): number }).toNumber();
+  return Number(ts ?? 0);
+}
+
+export function acceptUpsert(type: string, msg: WAMessage, nowMs: number): boolean {
+  if (type === "notify") return true;
+  if (type !== "append") return false;
+  const ts = toSeconds(msg.messageTimestamp);
+  return ts > 0 && nowMs / 1000 - ts <= MAX_OFFLINE_AGE_S;
+}
+
 const logger = pino({ level: process.env.BAILEYS_LOG_LEVEL ?? "warn" });
 
 export function createBaileysChannel(authDir: string): Channel {
   let sock: WASocket | null = null;
   let state: ChannelStatus = "connecting";
-  let handler: ((m: Incoming) => Promise<void>) | null = null;
+  const dispatcher = createDispatcher();
   let retry = 0;
 
   async function connect(): Promise<void> {
@@ -107,12 +124,13 @@ export function createBaileysChannel(authDir: string): Channel {
     });
 
     s.ev.on("messages.upsert", async ({ messages, type }) => {
-      if (type !== "notify" || !handler) return;
+      const now = Date.now();
       for (const m of messages) {
+        if (!acceptUpsert(type, m, now)) continue;
         const incoming = parseIncoming(m);
         if (!incoming) continue;
         try {
-          await handler(incoming);
+          await dispatcher.push(incoming);
         } catch (err) {
           console.error("[canal] error procesando mensaje:", err);
         }
@@ -128,7 +146,7 @@ export function createBaileysChannel(authDir: string): Channel {
   return {
     start: connect,
     onMessage(h) {
-      handler = h;
+      void dispatcher.setHandler(h).catch((err) => console.error("[canal] error procesando mensajes pendientes:", err));
     },
     status: () => state,
     async sendText(jid, text) {

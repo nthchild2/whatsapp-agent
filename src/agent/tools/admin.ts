@@ -14,6 +14,34 @@ export function computeNextRun(cron: string | null, runAt: string | null, now: D
   return null;
 }
 
+const MIN_CRON_GAP_MS = 60 * 60 * 1000;
+
+/**
+ * Guards against crons that would fire in bursts (a common model mistake is
+ * "* 14 * * *" for "every day at 2"). Returns an "Error: …" string or null.
+ */
+export function validateCron(expr: string, now: Date): string | null {
+  if (expr.trim().split(/\s+/).length !== 5) {
+    return `Error: usa un cron de 5 campos (minuto hora día mes día-de-semana), p. ej. "0 14 * * *".`;
+  }
+  let runs: Date[];
+  try {
+    runs = new Cron(expr, { timezone: TIMEZONE, paused: true }).nextRuns(4, now);
+  } catch {
+    return `Error: "${expr}" no es una expresión cron válida.`;
+  }
+  for (let i = 1; i < runs.length; i++) {
+    if (runs[i].getTime() - runs[i - 1].getTime() < MIN_CRON_GAP_MS) {
+      return `Error: "${expr}" se ejecutaría más de una vez por hora. Para "a las 2" usa "0 14 * * *".`;
+    }
+  }
+  return null;
+}
+
+export function upcomingRuns(cron: string, now: Date, n = 3): string[] {
+  return new Cron(cron, { timezone: TIMEZONE, paused: true }).nextRuns(n, now).map((d) => formatCdmx(d.toISOString()));
+}
+
 export function formatCdmx(iso: string): string {
   return new Intl.DateTimeFormat("es-MX", {
     timeZone: TIMEZONE,
@@ -22,6 +50,7 @@ export function formatCdmx(iso: string): string {
     month: "long",
     hour: "2-digit",
     minute: "2-digit",
+    hourCycle: "h23",
   }).format(new Date(iso));
 }
 
@@ -60,10 +89,9 @@ const str = (v: unknown): string | undefined => (typeof v === "string" && v.trim
 const obj = (args: unknown): Record<string, unknown> => (args && typeof args === "object" ? (args as Record<string, unknown>) : {});
 
 function fn(name: string, description: string, properties: Record<string, unknown>, required: string[] = []) {
-  return {
-    type: "function" as const,
-    function: { name, description, parameters: { type: "object", properties, required } },
-  };
+  // Tools without arguments omit `parameters`: some providers reject an empty object schema.
+  const parameters = Object.keys(properties).length ? { parameters: { type: "object", properties, required } } : {};
+  return { type: "function" as const, function: { name, description, ...parameters } };
 }
 
 const enviarMensaje: Tool = {
@@ -121,18 +149,18 @@ const programarTarea: Tool = {
       if (d <= now) return "Error: esa fecha ya pasó.";
       runAt = d.toISOString();
     }
-    let nextRunAt: string | null;
-    try {
-      nextRunAt = computeNextRun(cron, runAt, now);
-    } catch {
-      return `Error: "${cron}" no es una expresión cron válida.`;
+    if (cron) {
+      const problem = validateCron(cron, now);
+      if (problem) return problem;
     }
+    const nextRunAt = computeNextRun(cron, runAt, now);
     if (!nextRunAt) return "Error: esa programación nunca se ejecutaría.";
 
     const r = resolveRecipient(ctx, destinatario);
     if (typeof r === "string") return r;
     const job = ctx.db.jobs.add({ cron, runAt, nextRunAt, targetJid: r.jid, kind: tipo, content: contenido });
-    return `Tarea #${job.id} creada. ${describeJob(ctx, job)}. Confírmale al dueño en palabras simples cuándo se ejecutará.`;
+    const upcoming = cron ? ` Próximas ejecuciones: ${upcomingRuns(cron, now).join("; ")}.` : "";
+    return `Tarea #${job.id} creada. ${describeJob(ctx, job)}.${upcoming} Confírmale al dueño en palabras simples cuándo se ejecutará.`;
   },
 };
 
