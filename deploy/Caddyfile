@@ -1,0 +1,4 @@
+# setup.sh reemplaza DOMAIN_PLACEHOLDER por tu dominio. Caddy saca el certificado HTTPS solo.
+DOMAIN_PLACEHOLDER {
+	reverse_proxy localhost:3001
+}

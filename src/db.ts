@@ -1,302 +1,237 @@
 import Database from "better-sqlite3";
-import { resolve, dirname } from "path";
-import { fileURLToPath } from "url";
+import { phoneKey } from "./phone.js";
 
-const __dirname = dirname(fileURLToPath(import.meta.url));
-const dbPath = resolve(__dirname, "../data/orders.db");
-
-const db = new Database(dbPath);
-
-// Enable WAL mode for better concurrent reads
-db.pragma("journal_mode = WAL");
-
-db.exec(`
-  CREATE TABLE IF NOT EXISTS customers (
-    phone TEXT PRIMARY KEY,
-    name TEXT,
-    address TEXT,
-    order_count INTEGER DEFAULT 0,
-    last_order_at TEXT,
-    created_at TEXT DEFAULT (datetime('now'))
-  );
-
-  CREATE TABLE IF NOT EXISTS orders (
-    id TEXT PRIMARY KEY,
-    customer_phone TEXT NOT NULL,
-    customer_name TEXT,
-    items TEXT NOT NULL,
-    total REAL NOT NULL,
-    order_type TEXT NOT NULL CHECK(order_type IN ('pickup', 'delivery')),
-    delivery_address TEXT,
-    status TEXT NOT NULL DEFAULT 'received' CHECK(status IN ('received', 'preparing', 'ready', 'out_for_delivery', 'delivered', 'picked_up', 'cancelled')),
-    estimated_minutes INTEGER DEFAULT 25,
-    notes TEXT,
-    created_at TEXT DEFAULT (datetime('now')),
-    updated_at TEXT DEFAULT (datetime('now')),
-    FOREIGN KEY (customer_phone) REFERENCES customers(phone)
-  );
-
-  CREATE TABLE IF NOT EXISTS drivers (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    name TEXT NOT NULL,
-    phone TEXT,
-    active INTEGER DEFAULT 1,
-    created_at TEXT DEFAULT (datetime('now'))
-  );
-`);
-
-// Idempotent migration: add driver_id column to orders
-try {
-  db.exec("ALTER TABLE orders ADD COLUMN driver_id INTEGER REFERENCES drivers(id)");
-} catch {
-  // Column already exists — ignore
-}
-
-// --- Customers ---
-
-export function upsertCustomer(phone: string, name?: string, address?: string): void {
-  db.prepare(`
-    INSERT INTO customers (phone, name, address)
-    VALUES (?, ?, ?)
-    ON CONFLICT(phone) DO UPDATE SET
-      name = COALESCE(excluded.name, customers.name),
-      address = COALESCE(excluded.address, customers.address)
-  `).run(phone, name || null, address || null);
-}
-
-export function getCustomer(phone: string) {
-  return db.prepare("SELECT * FROM customers WHERE phone = ?").get(phone) as {
-    phone: string;
-    name: string | null;
-    address: string | null;
-    order_count: number;
-    last_order_at: string | null;
-  } | undefined;
-}
-
-// --- Orders ---
-
-export interface DbOrder {
-  id: string;
-  customer_phone: string;
-  customer_name: string | null;
-  items: string;
-  total: number;
-  order_type: string;
-  delivery_address: string | null;
-  status: string;
-  estimated_minutes: number;
-  notes: string | null;
-  driver_id: number | null;
-  created_at: string;
-  updated_at: string;
-}
-
-export function createOrder(order: {
-  id: string;
-  customerPhone: string;
-  customerName: string;
-  items: unknown[];
-  total: number;
-  orderType: "pickup" | "delivery";
-  deliveryAddress?: string;
-  estimatedMinutes?: number;
-  notes?: string;
-}): DbOrder {
-  const stmt = db.prepare(`
-    INSERT INTO orders (id, customer_phone, customer_name, items, total, order_type, delivery_address, estimated_minutes, notes)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-  `);
-  stmt.run(
-    order.id,
-    order.customerPhone,
-    order.customerName,
-    JSON.stringify(order.items),
-    order.total,
-    order.orderType,
-    order.deliveryAddress || null,
-    order.estimatedMinutes || 25,
-    order.notes || null
-  );
-
-  // Update customer stats
-  db.prepare(`
-    UPDATE customers SET
-      order_count = order_count + 1,
-      last_order_at = datetime('now')
-    WHERE phone = ?
-  `).run(order.customerPhone);
-
-  return getOrder(order.id)!;
-}
-
-export function getOrder(id: string): DbOrder | undefined {
-  return db.prepare("SELECT * FROM orders WHERE id = ?").get(id) as DbOrder | undefined;
-}
-
-export function updateOrderStatus(id: string, status: string): DbOrder | undefined {
-  db.prepare(`
-    UPDATE orders SET status = ?, updated_at = datetime('now') WHERE id = ?
-  `).run(status, id);
-  return getOrder(id);
-}
-
-export function updateOrderNotes(orderId: string, notes: string): DbOrder | undefined {
-  db.prepare(`
-    UPDATE orders SET notes = ?, updated_at = datetime('now') WHERE id = ?
-  `).run(notes, orderId);
-  return getOrder(orderId);
-}
-
-export function assignDriver(orderId: string, driverId: number): DbOrder | undefined {
-  db.prepare(`
-    UPDATE orders SET driver_id = ?, updated_at = datetime('now') WHERE id = ?
-  `).run(driverId, orderId);
-  return getOrder(orderId);
-}
-
-export function getActiveOrders(): DbOrder[] {
-  return db.prepare(`
-    SELECT * FROM orders
-    WHERE status NOT IN ('delivered', 'picked_up', 'cancelled')
-    ORDER BY created_at DESC
-  `).all() as DbOrder[];
-}
-
-export function getRecentOrders(limit = 50): DbOrder[] {
-  return db.prepare(`
-    SELECT * FROM orders ORDER BY created_at DESC LIMIT ?
-  `).all(limit) as DbOrder[];
-}
-
-export function getOrdersByPhone(phone: string): DbOrder[] {
-  return db.prepare(`
-    SELECT * FROM orders WHERE customer_phone = ? ORDER BY created_at DESC LIMIT 10
-  `).all(phone) as DbOrder[];
-}
-
-export function getLatestActiveOrder(phone: string): DbOrder | undefined {
-  return db.prepare(`
-    SELECT * FROM orders
-    WHERE customer_phone = ?
-      AND status NOT IN ('delivered', 'picked_up', 'cancelled')
-    ORDER BY created_at DESC
-    LIMIT 1
-  `).get(phone) as DbOrder | undefined;
-}
-
-export function getLastCompletedOrder(phone: string): DbOrder | undefined {
-  return db.prepare(`
-    SELECT * FROM orders
-    WHERE customer_phone = ?
-      AND status IN ('delivered', 'picked_up')
-    ORDER BY created_at DESC
-    LIMIT 1
-  `).get(phone) as DbOrder | undefined;
-}
-
-// --- Drivers ---
-
-export interface Driver {
+export interface Contact {
   id: number;
   name: string;
-  phone: string | null;
-  active: number;
-  created_at: string;
+  phone: string;
+  jid: string;
+  notes: string | null;
 }
 
-export function createDriver(name: string, phone?: string): Driver {
-  const result = db.prepare(`
-    INSERT INTO drivers (name, phone) VALUES (?, ?)
-  `).run(name, phone || null);
-  return db.prepare("SELECT * FROM drivers WHERE id = ?").get(result.lastInsertRowid) as Driver;
+export type MessageSource = "chat" | "owner" | "send" | "job" | "relay";
+
+export interface StoredMessage {
+  id: number;
+  jid: string;
+  role: "user" | "assistant";
+  text: string;
+  source: MessageSource;
+  createdAt: string;
 }
 
-export function getDrivers(activeOnly = false): Driver[] {
-  if (activeOnly) {
-    return db.prepare("SELECT * FROM drivers WHERE active = 1 ORDER BY name").all() as Driver[];
-  }
-  return db.prepare("SELECT * FROM drivers ORDER BY name").all() as Driver[];
+export interface Report {
+  id: number;
+  jid: string;
+  messages: string[];
+  createdAt: string;
 }
 
-export function updateDriver(id: number, fields: { name?: string; phone?: string; active?: number }): Driver | undefined {
-  const updates: string[] = [];
-  const values: unknown[] = [];
-  if (fields.name !== undefined) { updates.push("name = ?"); values.push(fields.name); }
-  if (fields.phone !== undefined) { updates.push("phone = ?"); values.push(fields.phone); }
-  if (fields.active !== undefined) { updates.push("active = ?"); values.push(fields.active); }
-  if (updates.length === 0) return db.prepare("SELECT * FROM drivers WHERE id = ?").get(id) as Driver | undefined;
-  values.push(id);
-  db.prepare(`UPDATE drivers SET ${updates.join(", ")} WHERE id = ?`).run(...values);
-  return db.prepare("SELECT * FROM drivers WHERE id = ?").get(id) as Driver | undefined;
+export interface Job {
+  id: number;
+  cron: string | null;
+  runAt: string | null;
+  nextRunAt: string | null;
+  targetJid: string;
+  kind: "texto" | "agente";
+  content: string;
+  active: boolean;
 }
 
-// --- Stats ---
+export type NewJob = Omit<Job, "id" | "active">;
 
-export interface DailyStats {
-  orderCount: number;
-  revenue: number;
-  popularItems: { name: string; count: number }[];
-  ordersByType: { pickup: number; delivery: number };
-  ordersByStatus: Record<string, number>;
+export interface OutboxItem {
+  id: number;
+  jid: string;
+  text: string;
 }
 
-export function getDailyStats(): DailyStats {
-  const today = new Date().toISOString().slice(0, 10);
+export type Db = ReturnType<typeof openDb>;
 
-  const orderCount = (db.prepare(`
-    SELECT COUNT(*) as cnt FROM orders WHERE date(created_at) = ?
-  `).get(today) as { cnt: number }).cnt;
+const SCHEMA = `
+  CREATE TABLE IF NOT EXISTS contacts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL,
+    phone TEXT NOT NULL,
+    phone_key TEXT NOT NULL UNIQUE,
+    jid TEXT NOT NULL,
+    notes TEXT,
+    created_at TEXT NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS messages (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    jid TEXT NOT NULL,
+    role TEXT NOT NULL CHECK (role IN ('user','assistant')),
+    text TEXT NOT NULL,
+    source TEXT NOT NULL,
+    created_at TEXT NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS messages_jid ON messages(jid, id);
+  CREATE TABLE IF NOT EXISTS reports (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    jid TEXT NOT NULL,
+    messages TEXT NOT NULL,
+    created_at TEXT NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS jobs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    cron TEXT,
+    run_at TEXT,
+    next_run_at TEXT,
+    target_jid TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('texto','agente')),
+    content TEXT NOT NULL,
+    active INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS job_runs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    job_id INTEGER NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('ok','error','skipped')),
+    detail TEXT,
+    created_at TEXT NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS outbox (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    jid TEXT NOT NULL,
+    text TEXT NOT NULL,
+    sent_at TEXT,
+    created_at TEXT NOT NULL
+  );
+`;
 
-  const revenue = (db.prepare(`
-    SELECT COALESCE(SUM(total), 0) as rev FROM orders
-    WHERE date(created_at) = ? AND status NOT IN ('cancelled')
-  `).get(today) as { rev: number }).rev;
+const fold = (s: string) =>
+  s.normalize("NFD").replace(/\p{Diacritic}/gu, "").toLowerCase().trim();
 
-  const ordersByTypeRows = db.prepare(`
-    SELECT order_type, COUNT(*) as cnt FROM orders
-    WHERE date(created_at) = ? GROUP BY order_type
-  `).all(today) as { order_type: string; cnt: number }[];
+const nowIso = () => new Date().toISOString();
 
-  const ordersByType = { pickup: 0, delivery: 0 };
-  for (const row of ordersByTypeRows) {
-    if (row.order_type === "pickup") ordersByType.pickup = row.cnt;
-    if (row.order_type === "delivery") ordersByType.delivery = row.cnt;
-  }
+type JobRow = {
+  id: number; cron: string | null; run_at: string | null; next_run_at: string | null;
+  target_jid: string; kind: "texto" | "agente"; content: string; active: number;
+};
+const toJob = (r: JobRow): Job => ({
+  id: r.id, cron: r.cron, runAt: r.run_at, nextRunAt: r.next_run_at,
+  targetJid: r.target_jid, kind: r.kind, content: r.content, active: r.active === 1,
+});
 
-  const ordersByStatusRows = db.prepare(`
-    SELECT status, COUNT(*) as cnt FROM orders
-    WHERE date(created_at) = ? GROUP BY status
-  `).all(today) as { status: string; cnt: number }[];
+export function openDb(path: string) {
+  const sql = new Database(path);
+  sql.pragma("journal_mode = WAL");
+  sql.exec(SCHEMA);
 
-  const ordersByStatus: Record<string, number> = {};
-  for (const row of ordersByStatusRows) {
-    ordersByStatus[row.status] = row.cnt;
-  }
+  const contacts = {
+    add(c: { name: string; phone: string; jid: string; notes?: string }): Contact {
+      const info = sql
+        .prepare("INSERT INTO contacts (name, phone, phone_key, jid, notes, created_at) VALUES (?, ?, ?, ?, ?, ?)")
+        .run(c.name.trim(), c.phone, phoneKey(c.phone), c.jid, c.notes ?? null, nowIso());
+      return { id: Number(info.lastInsertRowid), name: c.name.trim(), phone: c.phone, jid: c.jid, notes: c.notes ?? null };
+    },
+    list(): Contact[] {
+      return sql.prepare("SELECT id, name, phone, jid, notes FROM contacts ORDER BY name").all() as Contact[];
+    },
+    findByName(q: string): Contact[] {
+      const needle = fold(q);
+      if (!needle) return [];
+      const all = contacts.list();
+      const exact = all.filter((c) => fold(c.name) === needle);
+      if (exact.length) return exact;
+      return all.filter((c) => fold(c.name).startsWith(needle));
+    },
+    findByPhone(phone: string): Contact | undefined {
+      return sql
+        .prepare("SELECT id, name, phone, jid, notes FROM contacts WHERE phone_key = ?")
+        .get(phoneKey(phone)) as Contact | undefined;
+    },
+    findByJid(jid: string): Contact | undefined {
+      return sql.prepare("SELECT id, name, phone, jid, notes FROM contacts WHERE jid = ?").get(jid) as
+        | Contact
+        | undefined;
+    },
+  };
 
-  // Parse items from today's orders to count popularity
-  const todaysOrders = db.prepare(`
-    SELECT items FROM orders WHERE date(created_at) = ? AND status NOT IN ('cancelled')
-  `).all(today) as { items: string }[];
+  const messages = {
+    add(m: { jid: string; role: "user" | "assistant"; text: string; source: MessageSource }): void {
+      sql
+        .prepare("INSERT INTO messages (jid, role, text, source, created_at) VALUES (?, ?, ?, ?, ?)")
+        .run(m.jid, m.role, m.text, m.source, nowIso());
+    },
+    recent(jid: string, limit: number): StoredMessage[] {
+      const rows = sql
+        .prepare(
+          "SELECT id, jid, role, text, source, created_at AS createdAt FROM messages WHERE jid = ? ORDER BY id DESC LIMIT ?",
+        )
+        .all(jid, limit) as StoredMessage[];
+      return rows.reverse();
+    },
+  };
 
-  const itemCounts: Record<string, number> = {};
-  for (const row of todaysOrders) {
-    try {
-      const items = JSON.parse(row.items) as { name: string; quantity: number }[];
-      for (const item of items) {
-        itemCounts[item.name] = (itemCounts[item.name] || 0) + item.quantity;
-      }
-    } catch {
-      // malformed row — skip
-    }
-  }
+  const reports = {
+    add(jid: string, msgs: string[], at: Date = new Date()): number {
+      const info = sql
+        .prepare("INSERT INTO reports (jid, messages, created_at) VALUES (?, ?, ?)")
+        .run(jid, JSON.stringify(msgs), at.toISOString());
+      return Number(info.lastInsertRowid);
+    },
+    since(jid: string, sinceIso: string): Report[] {
+      const rows = sql
+        .prepare("SELECT id, jid, messages, created_at FROM reports WHERE jid = ? AND created_at >= ? ORDER BY id")
+        .all(jid, sinceIso) as { id: number; jid: string; messages: string; created_at: string }[];
+      return rows.map((r) => ({ id: r.id, jid: r.jid, messages: JSON.parse(r.messages), createdAt: r.created_at }));
+    },
+  };
 
-  const popularItems = Object.entries(itemCounts)
-    .sort((a, b) => b[1] - a[1])
-    .slice(0, 5)
-    .map(([name, count]) => ({ name, count }));
+  const jobs = {
+    add(j: NewJob): Job {
+      const info = sql
+        .prepare(
+          "INSERT INTO jobs (cron, run_at, next_run_at, target_jid, kind, content, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        )
+        .run(j.cron, j.runAt, j.nextRunAt, j.targetJid, j.kind, j.content, nowIso());
+      return { ...j, id: Number(info.lastInsertRowid), active: true };
+    },
+    due(now: string): Job[] {
+      return (
+        sql.prepare("SELECT * FROM jobs WHERE active = 1 AND next_run_at IS NOT NULL AND next_run_at <= ? ORDER BY id").all(now) as JobRow[]
+      ).map(toJob);
+    },
+    setNextRun(id: number, next: string | null): void {
+      if (next === null) sql.prepare("UPDATE jobs SET next_run_at = NULL, active = 0 WHERE id = ?").run(id);
+      else sql.prepare("UPDATE jobs SET next_run_at = ? WHERE id = ?").run(next, id);
+    },
+    listActive(): Job[] {
+      return (sql.prepare("SELECT * FROM jobs WHERE active = 1 ORDER BY id").all() as JobRow[]).map(toJob);
+    },
+    cancel(id: number): boolean {
+      return sql.prepare("UPDATE jobs SET active = 0 WHERE id = ? AND active = 1").run(id).changes > 0;
+    },
+  };
 
-  return { orderCount, revenue, popularItems, ordersByType, ordersByStatus };
+  const jobRuns = {
+    add(jobId: number, status: "ok" | "error" | "skipped", detail?: string): void {
+      sql
+        .prepare("INSERT INTO job_runs (job_id, status, detail, created_at) VALUES (?, ?, ?, ?)")
+        .run(jobId, status, detail ?? null, nowIso());
+    },
+    list(jobId: number): { status: string; detail: string | null }[] {
+      return sql.prepare("SELECT status, detail FROM job_runs WHERE job_id = ? ORDER BY id").all(jobId) as {
+        status: string;
+        detail: string | null;
+      }[];
+    },
+  };
+
+  const outbox = {
+    enqueue(jid: string, text: string): number {
+      const info = sql.prepare("INSERT INTO outbox (jid, text, created_at) VALUES (?, ?, ?)").run(jid, text, nowIso());
+      return Number(info.lastInsertRowid);
+    },
+    pending(): OutboxItem[] {
+      return sql.prepare("SELECT id, jid, text FROM outbox WHERE sent_at IS NULL ORDER BY id").all() as OutboxItem[];
+    },
+    markSent(id: number): void {
+      sql.prepare("UPDATE outbox SET sent_at = ? WHERE id = ?").run(nowIso(), id);
+    },
+  };
+
+  return { contacts, messages, reports, jobs, jobRuns, outbox, close: () => sql.close() };
 }
-
-export default db;

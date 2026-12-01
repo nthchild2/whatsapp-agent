@@ -1,56 +1,63 @@
 import "dotenv/config";
-import express from "express";
-import { handleMessage } from "./agent.js";
-import { sendTextMessage } from "./whatsapp.js";
-import { loadMenu } from "./menu.js";
-import dashboard from "./dashboard.js";
+import { mkdirSync } from "node:fs";
+import { join } from "node:path";
+import { loadConfig } from "./config.js";
+import { openDb } from "./db.js";
+import { Outbox } from "./outbox.js";
+import { createBaileysChannel } from "./channel/baileys.js";
+import { createChat } from "./agent/llm.js";
+import { createRouter } from "./router.js";
+import { createScheduler } from "./scheduler.js";
+import { createHttpApp } from "./http.js";
 
-const app = express();
-app.use(express.urlencoded({ extended: false }));
-app.use(express.json());
-app.use(dashboard);
+async function main(): Promise<void> {
+  const config = loadConfig();
+  mkdirSync(config.dataDir, { recursive: true });
 
-// Twilio WhatsApp webhook — receives incoming messages
-app.post("/webhook", async (req, res) => {
-  // Twilio expects a TwiML response, empty is fine
-  res.type("text/xml").send("<Response></Response>");
+  const db = openDb(join(config.dataDir, "agent.db"));
+  const channel = createBaileysChannel(join(config.dataDir, "auth"));
+  const outbox = new Outbox(db, channel);
+  const chat = createChat(config.ai);
 
-  try {
-    const from = req.body.From as string; // "whatsapp:+521..."
-    const userText = req.body.Body as string;
+  // HTTP first, so /health answers while WhatsApp is still linking. /send only queues.
+  const app = createHttpApp({ db, outbox, sendToken: config.sendToken, status: channel.status });
+  app.listen(config.port, () => console.log(`[http] escuchando en :${config.port}`));
 
-    if (!from || !userText) return;
-
-    console.log(`[${from}] ${userText}`);
-
-    const reply = await handleMessage(from, userText);
-
-    console.log(`[→ ${from}] ${reply}`);
-    await sendTextMessage(from, reply);
-  } catch (err) {
-    console.error("Error handling message:", err);
+  await channel.start();
+  console.log("[canal] esperando conexión con WhatsApp (si es la primera vez, escanea el QR)…");
+  while (channel.status() !== "connected") {
+    if (channel.status() === "logged_out") throw new Error("WhatsApp cerró la sesión; vuelve a vincular el número");
+    await new Promise((r) => setTimeout(r, 1000));
   }
-});
 
-// Local test endpoint — send a message without WhatsApp
-app.post("/test", async (req, res) => {
-  const { phone, message } = req.body;
-  if (!phone || !message) {
-    res.status(400).json({ error: "Need phone and message fields" });
-    return;
-  }
-  const reply = await handleMessage(phone, message);
-  res.json({ reply });
-});
+  const ownerJid = await channel.resolveJid(config.ownerPhone);
+  if (!ownerJid) throw new Error(`OWNER_PHONE (+${config.ownerPhone}) no tiene WhatsApp`);
 
-const PORT = parseInt(process.env.PORT || "3001");
+  channel.onMessage(
+    createRouter({
+      db,
+      outbox,
+      chat,
+      channel,
+      ownerPhone: config.ownerPhone,
+      ownerJid,
+      historyLimit: config.historyLimit,
+    }),
+  );
+  outbox.start();
+  createScheduler({ db, outbox, chat, ownerJid, historyLimit: config.historyLimit, channel }).start();
+  console.log(`[agente] listo. Dueño: +${config.ownerPhone}. Modelo: ${config.ai.model}`);
 
-loadMenu();
-app.listen(PORT, () => {
-  console.log(`Ordering agent running on :${PORT}`);
-  console.log(`AI provider: ${process.env.OPENAI_BASE_URL || "http://localhost:11434/v1"}`);
-  console.log(`Model: ${process.env.AI_MODEL || "llama3.2:3b"}`);
-  console.log(`Twilio WhatsApp sandbox ready`);
-  console.log(`Dashboard: http://localhost:${PORT}/dashboard`);
-  console.log(`POST /test to try without WhatsApp`);
+  const stop = () => {
+    console.log("[agente] apagando");
+    db.close();
+    process.exit(0);
+  };
+  process.on("SIGTERM", stop);
+  process.on("SIGINT", stop);
+}
+
+main().catch((err) => {
+  console.error("[agente] error fatal:", err);
+  process.exit(1);
 });
