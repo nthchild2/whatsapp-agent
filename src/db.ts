@@ -98,6 +98,11 @@ const SCHEMA = `
     sent_at TEXT,
     created_at TEXT NOT NULL
   );
+  CREATE TABLE IF NOT EXISTS ai_usage (
+    day TEXT PRIMARY KEY,
+    calls INTEGER NOT NULL DEFAULT 0,
+    notified INTEGER NOT NULL DEFAULT 0
+  );
 `;
 
 const fold = (s: string) =>
@@ -233,5 +238,26 @@ export function openDb(path: string) {
     },
   };
 
-  return { contacts, messages, reports, jobs, jobRuns, outbox, close: () => sql.close() };
+  /** Calls made to the AI provider per day, for the daily cap. */
+  const aiUsage = {
+    get(day: string): { calls: number; notified: boolean } {
+      const row = sql.prepare("SELECT calls, notified FROM ai_usage WHERE day = ?").get(day) as
+        | { calls: number; notified: number }
+        | undefined;
+      return { calls: row?.calls ?? 0, notified: !!row?.notified };
+    },
+    increment(day: string): number {
+      sql
+        .prepare("INSERT INTO ai_usage (day, calls) VALUES (?, 1) ON CONFLICT(day) DO UPDATE SET calls = calls + 1")
+        .run(day);
+      return aiUsage.get(day).calls;
+    },
+    markNotified(day: string): void {
+      sql
+        .prepare("INSERT INTO ai_usage (day, notified) VALUES (?, 1) ON CONFLICT(day) DO UPDATE SET notified = 1")
+        .run(day);
+    },
+  };
+
+  return { contacts, messages, reports, jobs, jobRuns, outbox, aiUsage, close: () => sql.close() };
 }

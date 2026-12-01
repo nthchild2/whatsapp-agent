@@ -5,6 +5,7 @@ import { loadConfig } from "./config.js";
 import { openDb } from "./db.js";
 import { Outbox } from "./outbox.js";
 import { createBaileysChannel } from "./channel/baileys.js";
+import { createAiGuard } from "./agent/guard.js";
 import { createChat } from "./agent/llm.js";
 import { createRouter } from "./router.js";
 import { createScheduler } from "./scheduler.js";
@@ -17,7 +18,6 @@ async function main(): Promise<void> {
   const db = openDb(join(config.dataDir, "agent.db"));
   const channel = createBaileysChannel(join(config.dataDir, "auth"));
   const outbox = new Outbox(db, channel);
-  const chat = createChat(config.ai);
 
   // HTTP first, so /health answers while WhatsApp is still linking. /send only queues.
   const app = createHttpApp({ db, outbox, sendToken: config.sendToken, status: channel.status });
@@ -33,6 +33,19 @@ async function main(): Promise<void> {
   const ownerJid = await channel.resolveJid(config.ownerPhone);
   if (!ownerJid) throw new Error(`OWNER_PHONE (+${config.ownerPhone}) no tiene WhatsApp`);
 
+  // Killswitch: daily cap on AI calls, plus a pause when the provider keeps rejecting.
+  const guard = createAiGuard({
+    db,
+    dailyLimit: config.aiDailyLimit,
+    onLimitReached: (limit) =>
+      outbox.send(
+        ownerJid,
+        `Llegué al tope de ${limit} llamadas a la IA por hoy. Dejo de contestar con IA hasta mañana; los mensajes fijos programados y /send siguen funcionando.`,
+        "chat",
+      ),
+  });
+  const chat = createChat(config.ai, { guard });
+
   channel.onMessage(
     createRouter({
       db,
@@ -46,7 +59,7 @@ async function main(): Promise<void> {
   );
   outbox.start();
   createScheduler({ db, outbox, chat, ownerJid, historyLimit: config.historyLimit, channel }).start();
-  console.log(`[agente] listo. Dueño: +${config.ownerPhone}. Modelo: ${config.ai.model}`);
+  console.log(`[agente] listo. Dueño: +${config.ownerPhone}. Modelo: ${config.ai.model}. Tope diario de IA: ${config.aiDailyLimit || "sin tope"}`);
 
   const stop = () => {
     console.log("[agente] apagando");
