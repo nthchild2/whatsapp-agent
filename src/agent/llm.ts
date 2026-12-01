@@ -5,6 +5,7 @@ import type {
   ChatCompletionTool,
 } from "openai/resources/chat/completions.js";
 import type { Config } from "../config.js";
+import type { AiGuard } from "./guard.js";
 
 export type ChatFn = (
   messages: ChatCompletionMessageParam[],
@@ -32,13 +33,15 @@ const RETRY_DELAY_MS = 2000;
 
 export function createChat(
   cfg: Config["ai"],
-  opts: { client?: CompletionsClient; sleep?: (ms: number) => Promise<void> } = {},
+  opts: { client?: CompletionsClient; sleep?: (ms: number) => Promise<void>; guard?: AiGuard } = {},
 ): ChatFn {
   const client: CompletionsClient = opts.client ?? new OpenAI(clientOptions(cfg));
   const sleep = opts.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
 
   return async (messages, tools) => {
     for (let attempt = 1; ; attempt++) {
+      // Throws AiPausedError instead of calling the provider while the killswitch is on.
+      opts.guard?.before();
       try {
         const res = await client.chat.completions.create({
           model: cfg.model,
@@ -55,6 +58,7 @@ export function createChat(
           await sleep(RETRY_DELAY_MS * attempt);
           continue;
         }
+        if (status === 429) opts.guard?.rateLimited();
         throw err;
       }
     }

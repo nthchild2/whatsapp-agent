@@ -84,6 +84,17 @@ Solo cambia `.env` y reinicia:
 
 Si el plan gratuito se queda sin cuota, el bot contesta "Ando saturado, intenta en un rato."
 
+## Killswitch de la IA
+
+Dos frenos para que el bot nunca gaste de más ni insista contra un proveedor saturado:
+
+- **Tope diario** (`AI_DAILY_LIMIT`, 200 por defecto; `0` lo apaga): cuenta cada llamada a la IA, con reintentos. Al llegar al tope, el bot deja de llamar a la IA hasta la medianoche de Ciudad de México, contesta "Llegué a mi límite de hoy. Vuelvo mañana." y le avisa al dueño una sola vez. La cuenta se guarda en la base de datos, así que sobrevive reinicios.
+- **Pausa de 5 minutos**: si el proveedor rechaza por límite (429) tres veces seguidas, el bot no lo vuelve a intentar durante 5 minutos y contesta "Ando saturado, intenta en un rato."
+
+Con la IA en pausa siguen funcionando `POST /send` y las tareas programadas de tipo "texto". Las de tipo "agente" fallan y se le avisa al dueño.
+
+Para que Gemini nunca cobre, la llave tiene que estar en un proyecto de Google **sin facturación activada**.
+
 ## Respaldos
 
 `setup.sh` instala un respaldo diario (3:30 am) de la base de datos y la sesión en `/var/backups/whatsapp-agent`, guardando 7 días.

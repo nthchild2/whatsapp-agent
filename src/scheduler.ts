@@ -2,6 +2,7 @@ import type { Channel } from "./channel/types.js";
 import type { Db, Job } from "./db.js";
 import type { Outbox } from "./outbox.js";
 import type { ChatFn } from "./agent/llm.js";
+import { DAILY_LIMIT_REPLY } from "./agent/guard.js";
 import { SATURATED_REPLY, runAgent } from "./agent/loop.js";
 import { computeNextRun } from "./agent/tools/admin.js";
 import { OWNER_SYSTEM, buildContactSystem, withNow } from "./agent/prompts.js";
@@ -41,6 +42,7 @@ export function createScheduler(deps: SchedulerDeps) {
       tools: [],
       ctx: { db, outbox, channel: deps.channel, ownerJid: deps.ownerJid, senderJid: job.targetJid },
     });
+    if (reply === DAILY_LIMIT_REPLY) throw new Error("se alcanzó el tope diario de la IA");
     if (reply === SATURATED_REPLY) throw new Error("el modelo no respondió");
     return reply;
   }

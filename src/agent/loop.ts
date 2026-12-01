@@ -1,4 +1,5 @@
 import type { ChatCompletionMessageParam } from "openai/resources/chat/completions.js";
+import { AiPausedError, DAILY_LIMIT_REPLY } from "./guard.js";
 import type { ChatFn } from "./llm.js";
 import type { Tool, ToolContext } from "./tools/types.js";
 
@@ -24,6 +25,7 @@ export async function runAgent(p: {
       reply = await p.chat(messages, definitions);
     } catch (err) {
       console.error("[agente] fallo del modelo:", (err as Error).message);
+      if (err instanceof AiPausedError && err.reason === "daily_limit") return DAILY_LIMIT_REPLY;
       return SATURATED_REPLY;
     }
     messages.push(reply);
