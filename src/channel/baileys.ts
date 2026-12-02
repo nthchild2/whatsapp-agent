@@ -1,6 +1,8 @@
 import makeWASocket, {
   Browsers,
   DisconnectReason,
+  fetchLatestBaileysVersion,
+  fetchLatestWaWebVersion,
   isJidBroadcast,
   isJidGroup,
   isJidNewsletter,
@@ -12,6 +14,7 @@ import makeWASocket, {
   useMultiFileAuthState,
   type WAMessage,
   type WASocket,
+  type WAVersion,
 } from "baileys";
 import { pino } from "pino";
 import qrcode from "qrcode-terminal";
@@ -80,6 +83,27 @@ export function acceptUpsert(type: string, msg: WAMessage, nowMs: number): boole
 
 const logger = pino({ level: process.env.BAILEYS_LOG_LEVEL ?? "warn" });
 
+type VersionSource = () => Promise<{ version: WAVersion; isLatest: boolean }>;
+
+/**
+ * WhatsApp rejects connections (code 405) from clients announcing an old WhatsApp Web
+ * version, and the one bundled with the library goes stale within weeks. Ask each source
+ * for the current version; undefined means none answered and the library default is used.
+ */
+export async function pickWaVersion(sources: VersionSource[]): Promise<WAVersion | undefined> {
+  for (const source of sources) {
+    try {
+      const { version, isLatest } = await source();
+      if (isLatest) return version;
+    } catch {
+      // try the next source
+    }
+  }
+  return undefined;
+}
+
+const VERSION_SOURCES: VersionSource[] = [() => fetchLatestWaWebVersion({}), () => fetchLatestBaileysVersion({})];
+
 export function createBaileysChannel(authDir: string): Channel {
   let sock: WASocket | null = null;
   let state: ChannelStatus = "connecting";
@@ -88,8 +112,11 @@ export function createBaileysChannel(authDir: string): Channel {
 
   async function connect(): Promise<void> {
     const { state: auth, saveCreds } = await useMultiFileAuthState(authDir);
+    const version = await pickWaVersion(VERSION_SOURCES);
+    if (!version) console.warn("[canal] no pude consultar la versión actual de WhatsApp Web; uso la de la librería");
     const s = makeWASocket({
       auth,
+      ...(version ? { version } : {}),
       logger,
       browser: Browsers.ubuntu("Chrome"),
       markOnlineOnConnect: false,
